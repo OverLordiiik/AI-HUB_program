@@ -10,7 +10,7 @@
 
 ## Сборка
 
-Нужны Rust (rustup) и Windows. Запустите `build.cmd`. Готовая программа появится в `target\release`.
+Нужна только Windows и интернет. Запустите `build.cmd`: он сам поставит Visual Studio Build Tools, Rust и WebView2 (если их нет), скачает библиотеки и соберёт программу. Результат: `dist\AI Hub.exe`.
 
 ## Обновления
 

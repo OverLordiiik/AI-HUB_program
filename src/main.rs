@@ -51,7 +51,7 @@ use sched::{Answer, Due, Task};
 use stats::{Stats, StatusLog};
 
 pub const APP_NAME: &str = "AI Hub";
-pub const APP_VERSION: &str = "0.12.1";
+pub const APP_VERSION: &str = "0.12.2";
 pub const CUSTOM_GROUP: &str = "Мои сайты";
 pub const SETTINGS: &str = "settings";
 pub const STATS: &str = "stats";
