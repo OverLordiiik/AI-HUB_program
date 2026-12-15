@@ -1,10 +1,16 @@
-# Когда вы публикуете Release на GitHub, эта сборка сама собирает программу
-# и прикладывает к релизу файл AI-Hub.exe. AI Hub находит его и обновляется сам.
+# Сборка AI-Hub.exe на GitHub (на настоящей Windows).
+#  - при каждой загрузке в ветку main: собирает и проверяет, что программа собирается;
+#    готовый exe можно скачать на странице запуска (вкладка Actions → Artifacts);
+#  - когда вы публикуете Release: собирает и прикладывает AI-Hub.exe к релизу,
+#    а AI Hub находит его и обновляется сам.
 name: Сборка AI-Hub.exe
 
 on:
+  push:
+    branches: [main]
   release:
     types: [published]
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -15,16 +21,27 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.release.tag_name }}
+          ref: ${{ github.event.release.tag_name || github.ref }}
 
       - name: Сборка
         run: cargo build --release
+
+      - name: Проверки
+        continue-on-error: true
+        run: cargo test --release
 
       - name: Подготовка файла
         shell: pwsh
         run: Copy-Item target/release/ai-hub.exe AI-Hub.exe
 
+      - name: Сохранить exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: AI-Hub
+          path: AI-Hub.exe
+
       - name: Приложить к релизу
+        if: github.event_name == 'release'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
