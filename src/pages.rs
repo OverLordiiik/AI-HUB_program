@@ -880,12 +880,30 @@ pub fn settings_html(
         )
     };
 
-    let upd_link = if cfg.upd_dot && !cfg.upd_url.is_empty() {
+    let page_btn = if cfg.upd_dot && !cfg.upd_url.is_empty() {
         format!(
-            "<div class=\"add\"><button class=\"btn\" data-u=\"{}\" onclick=\"send('ext:'+this.dataset.u)\">Скачать версию {}</button></div>",
-            esc(&cfg.upd_url),
-            esc(&cfg.upd_ver)
+            "<button class=\"btn ghost\" data-u=\"{}\" onclick=\"send('ext:'+this.dataset.u)\">Страница релиза</button>",
+            esc(&cfg.upd_url)
         )
+    } else {
+        String::new()
+    };
+    let upd_link = if cfg.upd_dl {
+        "<div class=\"pmsg\">Идёт скачивание, подождите…</div>".to_string()
+    } else if cfg.upd_ready {
+        format!(
+            "<div class=\"add\"><button class=\"btn\" onclick=\"send('upd:install')\">Установить версию {} и перезапустить</button>{}</div>",
+            esc(&cfg.upd_ver),
+            page_btn
+        )
+    } else if cfg.upd_dot && !cfg.upd_asset.is_empty() {
+        format!(
+            "<div class=\"add\"><button class=\"btn\" onclick=\"send('upd:getnow')\">Скачать версию {} и установить</button>{}</div>",
+            esc(&cfg.upd_ver),
+            page_btn
+        )
+    } else if !page_btn.is_empty() {
+        format!("<div class=\"add\">{}</div>", page_btn.replace("btn ghost", "btn"))
     } else {
         String::new()
     };
@@ -908,6 +926,7 @@ pub fn settings_html(
         .replace("__PINFLASH__", &esc(pin_flash))
         .replace("__AUTOSTART__", if autostart { " checked" } else { "" })
         .replace("__TRAY__", if cfg.tray { " checked" } else { "" })
+        .replace("__AUTOUPD__", if cfg.autoupd { " checked" } else { "" })
         .replace("__UPDSTATUS__", &esc(&cfg.upd_status))
         .replace("__UPDLINK__", &upd_link)
         .replace("__REPO__", &esc(&cfg.repo))
@@ -1005,12 +1024,14 @@ ul{margin:0;padding-left:18px;line-height:1.6}
 
 <section id="updates">
   <h2>Обновления через GitHub</h2>
-  <p class="hint">Программа раз в 12 часов смотрит последний релиз в вашем репозитории на GitHub. Если там версия новее, на кнопке GitHub (на верхней полосе) загорится жёлтая точка. Скачивание: откроется страница релиза в браузере.</p>
+  <p class="hint">Программа раз в 12 часов смотрит последний релиз в вашем репозитории на GitHub. Если там версия новее, на кнопке GitHub (на верхней полосе) загорится жёлтая точка, а обновление скачается само.</p>
   <div class="row first"><div>Версия программы</div><div>__VERSION__</div></div>
   <div class="add">
     <input id="repo" value="__REPO__" placeholder="Репозиторий: владелец/название, например ivan/ai-hub" maxlength="120">
     <button class="btn" onclick="saveRepo()">Сохранить и проверить</button>
   </div>
+  <div class="row"><div>Скачивать обновления автоматически<div class="hint" style="margin:2px 0 0">Новая версия скачается сама. Установится после вашего согласия или при следующем запуске программы. Нужно, чтобы к релизу на GitHub был приложен файл .exe (его собирает GitHub сам).</div></div>
+    <label class="switch"><input type="checkbox"__AUTOUPD__ onchange="send('set:autoupd='+(this.checked?1:0))"><span></span></label></div>
   <div class="pmsg" id="updmsg">__UPDSTATUS__</div>
   __UPDLINK__
 </section>
@@ -1658,7 +1679,11 @@ function upd(repo){
   .then(function(r){
     if(r.status===404) return 'none';
     if(!r.ok) throw new Error('GitHub ответил '+r.status);
-    return r.json().then(function(j){return 'ok:'+String(j.tag_name||'')+'\n'+String(j.html_url||'')});
+    return r.json().then(function(j){
+      var a=(j.assets||[]).filter(function(x){return x&&/\.exe$/i.test(String(x.name||''))&&x.browser_download_url});
+      a.sort(function(x,y){return (/^ai-?hub/i.test(y.name)?1:0)-(/^ai-?hub/i.test(x.name)?1:0)});
+      return 'ok:'+String(j.tag_name||'')+'\n'+String(j.html_url||'')+'\n'+(a.length?String(a[0].browser_download_url):'');
+    });
   }).then(function(t){send('upd:'+t)},function(e){send('upd:err:'+String((e&&e.message)||e))});
 }
 var cbusy=false;
@@ -2103,18 +2128,19 @@ input:focus,select:focus{border-color:var(--accent)}
 mark{background:var(--accent);color:#fff;border-radius:3px;padding:0 2px}
 </style></head><body><div class="wrap">
 <h1>Каталог плагинов и скиллов</h1>
-<p class="sub">Списки берутся из интернета: официальные плагины и скиллы Claude (Anthropic) и плагины OpenAI для ChatGPT и Codex. Описания в основном на английском — у каждой карточки есть краткий русский текст (если он у нас есть) и кнопка «Перевести».</p>
+<p class="sub">Списки берутся из интернета: официальные плагины и скиллы Claude (Anthropic) и плагины OpenAI для ChatGPT и Codex. Описания в основном на английском — у известных есть готовый русский текст, остальные переводятся автоматически (машинный перевод, может быть неточным).</p>
 <div class="bar"><input type="text" id="q" placeholder="Поиск: название, описание, тема…" oninput="shown=PAGE;render()"><button class="btn pri" id="ref" onclick="refresh()">Обновить</button></div>
 <div class="pills" id="pAi"></div>
 <div class="pills" id="pType"></div>
 <div class="pills"><span class="lb">Тема:</span><select id="cat" onchange="shown=PAGE;render()"></select>
-<label class="chk"><input type="checkbox" id="onlyNew" onchange="shown=PAGE;render()">только новые</label></div>
+<label class="chk"><input type="checkbox" id="onlyNew" onchange="shown=PAGE;render()">только новые</label>
+<label class="chk"><input type="checkbox" id="autoTr" onchange="setAuto(this.checked)">переводить автоматически</label></div>
 <div class="state" id="state"></div>
 <div id="list"></div>
 <div class="foot"><b>Про ChatGPT:</b> приложения и коннекторы ChatGPT (подключения к сервисам вроде почты или календаря) выбираются прямо внутри ChatGPT — у OpenAI нет публичного списка, который можно скачать. Поэтому здесь показаны плагины OpenAI из их официального репозитория на GitHub. Точный путь установки зависит от версии приложения.</div>
 </div>
 <script>
-var D=__DATA__, C=null, PAGE=40, shown=PAGE, fAi='', fType='';
+var D=__DATA__, C=null, PAGE=40, shown=PAGE, fAi='', fType='', TR=D.tr||{}, AUTO=D.autotr!==false, tried={}, inflight={}, waiting=false, vis=[];
 var RU={
  'docx':'Создание и правка документов Word (.docx).',
  'pdf':'Работа с PDF: чтение текста и таблиц, объединение, разделение, заполнение форм, распознавание сканов.',
@@ -2175,7 +2201,9 @@ function fillCats(){
   el.value=seen[cur]?cur:'';
 }
 function words(){return document.getElementById('q').value.toLowerCase().split(/\s+/).filter(Boolean)}
-function text(x){return (x.n+' '+x.k+' '+(RU[x.k]||'')+' '+x.d+' '+catName(x.c)+' '+x.c).toLowerCase()}
+function trOf(x){var t=TR[x.id];return t&&t.o===x.d?t.t:''}
+function ruOf(x){return RU[x.k]||trOf(x)}
+function text(x){return (x.n+' '+x.k+' '+ruOf(x)+' '+x.d+' '+catName(x.c)+' '+x.c).toLowerCase()}
 function hit(x,ws){var t=text(x);for(var i=0;i<ws.length;i++) if(t.indexOf(ws[i])<0) return false;return true}
 function mark(t,ws){
   var h=esc(t); ws.forEach(function(w){
@@ -2209,20 +2237,44 @@ function cpy(b){
 }
 function tgl(i){document.getElementById('c'+i).classList.toggle('ins')}
 function ext(i){send('ext:'+C.items[i].u)}
-function tr(i){send('ext:https://translate.google.com/?sl=en&tl=ru&op=translate&text='+encodeURIComponent(C.items[i].d))}
+function askTr(list){
+  waiting=true;
+  list.forEach(function(x){tried[x.id]=1;inflight[x.id]=1});
+  send('tr:req\n'+list.map(function(x){return x.id+'\t'+x.d}).join('\n'));
+  setTimeout(function(){if(waiting){waiting=false;inflight={};render()}},90000);
+  render();
+}
+function autoTr(){
+  if(!AUTO||waiting||D.trbusy||!C) return;
+  var need=[];
+  for(var k=0;k<vis.length&&need.length<10;k++){
+    var x=C.items[vis[k]];
+    if(x.d&&!RU[x.k]&&!trOf(x)&&!tried[x.id]) need.push(x);
+  }
+  if(need.length) askTr(need);
+}
+function trOne(i){var x=C.items[i]; if(waiting||D.trbusy) return; askTr([x])}
+function trResult(asked,map){
+  waiting=false; D.trbusy=false;
+  asked.forEach(function(id){delete inflight[id]});
+  for(var k in map) TR[k]=map[k];
+  render();
+}
+function setAuto(v){AUTO=v;send('set:autotr='+(v?1:0));if(v)autoTr()}
 function card(x,i,ws){
-  var ru=RU[x.k], pretty=x.n;
+  var own=RU[x.k], tr=own?'':trOf(x), ru=own||tr, pretty=x.n;
   var chips='<span class="chip ai '+x.a+'">'+(x.a==='claude'?'Claude':'ChatGPT')+'</span>'+
     '<span class="chip">'+(x.t==='skill'?'Скилл':'Плагин')+'</span>'+
     (x.c?'<span class="chip">'+esc(catName(x.c))+'</span>':'')+
     (isNew(x)?'<span class="chip new">Новое</span>':'')+
-    (x.x?'<span class="chip warn">Только Codex</span>':'');
+    (x.x?'<span class="chip warn">Только Codex</span>':'')+
+    (tr?'<span class="chip" title="Машинный перевод, может быть неточным">авто-перевод</span>':'');
   var body=ru?'<div class="ds">'+mark(ru,ws)+'</div>'+(x.d?'<div class="orig">'+mark(x.d,ws)+'</div>':''):
     (x.d?'<div class="ds">'+mark(x.d,ws)+'</div>':'<div class="ds" style="color:var(--muted)">Описания нет — откройте страницу, чтобы узнать подробнее.</div>');
   return '<div class="card" id="c'+i+'"><div class="h"><b>'+mark(pretty,ws)+'</b>'+chips+'</div>'+body+
     '<div class="acts"><button class="btn" onclick="tgl('+i+')">Как установить</button>'+
     '<button class="btn" onclick="ext('+i+')">Открыть страницу</button>'+
-    (x.d&&!ru?'<button class="btn" onclick="tr('+i+')">Перевести</button>':'')+'</div>'+
+    (x.d&&!ru?(inflight[x.id]?'<span class="state" style="margin:0 0 0 4px">Перевожу…</span>':'<button class="btn" onclick="trOne('+i+')">Перевести</button>'):'')+'</div>'+
     '<div class="inst">'+inst(x)+'</div></div>';
 }
 function render(){
@@ -2244,11 +2296,13 @@ function render(){
   });
   idx.sort(function(a,b){var x=C.items[a],y=C.items[b]; if(isNew(x)!==isNew(y)) return isNew(x)?-1:1; return x.n.toLowerCase()<y.n.toLowerCase()?-1:1});
   if(!idx.length){el.innerHTML='<div class="empty">Ничего не найдено.</div>';return}
-  var h=idx.slice(0,shown).map(function(i){return card(C.items[i],i,ws)}).join('');
+  vis=idx.slice(0,shown);
+  var h=vis.map(function(i){return card(C.items[i],i,ws)}).join('');
   if(idx.length>shown) h+='<div class="acts" style="justify-content:center"><button class="btn" onclick="shown+=PAGE;render()">Показать ещё ('+(idx.length-shown)+')</button></div>';
   el.innerHTML=h;
+  autoTr();
 }
 function refresh(){send('catalog:refresh')}
-function update(d){D=d;parse();fillCats();render()}
-parse();drawPills();fillCats();render();
+function update(d){D=d;if(d.tr) TR=d.tr;parse();fillCats();render()}
+parse();drawPills();fillCats();document.getElementById('autoTr').checked=AUTO;render();
 </script></body></html>"##;

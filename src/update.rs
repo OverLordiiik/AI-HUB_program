@@ -59,6 +59,60 @@ pub fn repo_url(repo: &str) -> String {
     format!("https://github.com/{repo}")
 }
 
+
+// ---------- Автообновление: скачанный файл и подмена программы ----------
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+/// Ссылка на файл релиза годится для скачивания: только из релизов нашего репозитория.
+pub fn asset_ok(repo: &str, url: &str) -> bool {
+    crate::catalog::ext_ok(url)
+        && !url.contains('\'')
+        && url.starts_with(&format!("https://github.com/{repo}/releases/download/"))
+        && url.to_ascii_lowercase().ends_with(".exe")
+}
+
+/// Где лежит скачанное обновление и записка, какой оно версии.
+pub fn staged_dir(data: &Path) -> PathBuf {
+    data.join("update")
+}
+pub fn staged_exe(data: &Path) -> PathBuf {
+    staged_dir(data).join("AI-Hub-new.exe")
+}
+pub fn staged_note(data: &Path) -> PathBuf {
+    staged_dir(data).join("version.txt")
+}
+
+/// Похоже ли на программу Windows: не меньше 1 МБ и начинается с «MZ».
+pub fn looks_like_exe(path: &Path) -> bool {
+    use std::io::Read;
+    let Ok(mut f) = fs::File::open(path) else { return false };
+    let big = f.metadata().map(|m| m.len() >= 1_000_000).unwrap_or(false);
+    let mut head = [0u8; 2];
+    big && f.read_exact(&mut head).is_ok() && &head == b"MZ"
+}
+
+/// Версия скачанного обновления, если оно есть, целое и новее текущей.
+pub fn staged_version(data: &Path, local: &str) -> Option<String> {
+    let ver = fs::read_to_string(staged_note(data)).ok()?.trim().to_string();
+    (newer(&ver, local) && looks_like_exe(&staged_exe(data))).then_some(ver)
+}
+
+/// Подменяет работающую программу новой. Запущенный exe нельзя перезаписать, но можно
+/// переименовать: старый уходит в «.old», на его место копируется новый.
+pub fn swap(current: &Path, new: &Path) -> Result<(), String> {
+    let old = current.with_extension("old");
+    let _ = fs::remove_file(&old);
+    fs::rename(current, &old).map_err(|e| format!("не удалось переименовать старую программу: {e}"))?;
+    if let Err(e) = fs::copy(new, current) {
+        let _ = fs::remove_file(current);
+        let _ = fs::rename(&old, current);
+        return Err(format!("не удалось записать новую программу: {e}"));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -92,5 +146,40 @@ mod tests {
         assert!(!repo_ok("a/ b"));
         assert!(!repo_ok("a/../b"));
         assert!(!repo_ok("a/b\"c"));
+    }
+    #[test]
+    fn assets() {
+        let ok = "https://github.com/ivan/ai-hub/releases/download/v1.0.0/AI-Hub.exe";
+        assert!(asset_ok("ivan/ai-hub", ok));
+        assert!(!asset_ok("ivan/other", ok));
+        assert!(!asset_ok("ivan/ai-hub", "https://evil.com/ivan/ai-hub/releases/download/v1/AI-Hub.exe"));
+        assert!(!asset_ok("ivan/ai-hub", "https://github.com/ivan/ai-hub/releases/download/v1/a.zip"));
+        assert!(!asset_ok("ivan/ai-hub", "https://github.com/ivan/ai-hub/releases/download/v1/a'b.exe"));
+    }
+
+    #[test]
+    fn swap_and_staged() {
+        let dir = std::env::temp_dir().join(format!("aihub_upd_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(staged_dir(&dir)).unwrap();
+        let mut big = b"MZ".to_vec();
+        big.extend(vec![7u8; 1_100_000]);
+        fs::write(staged_exe(&dir), &big).unwrap();
+        assert!(looks_like_exe(&staged_exe(&dir)));
+        fs::write(staged_note(&dir), "0.13.0\n").unwrap();
+        assert_eq!(staged_version(&dir, "0.12.2").as_deref(), Some("0.13.0"));
+        assert_eq!(staged_version(&dir, "0.13.0"), None);
+        fs::write(dir.join("small.exe"), b"MZ123").unwrap();
+        assert!(!looks_like_exe(&dir.join("small.exe")));
+        let cur = dir.join("AI Hub.exe");
+        fs::write(&cur, b"old program").unwrap();
+        swap(&cur, &staged_exe(&dir)).unwrap();
+        assert_eq!(fs::read(&cur).unwrap().len(), big.len());
+        assert_eq!(fs::read(dir.join("AI Hub.old")).unwrap(), b"old program");
+        // повторная подмена: старый .old заменяется
+        swap(&cur, &staged_exe(&dir)).unwrap();
+        // нет текущего файла — понятная ошибка
+        assert!(swap(&dir.join("нет.exe"), &staged_exe(&dir)).is_err());
+        let _ = fs::remove_dir_all(&dir);
     }
 }

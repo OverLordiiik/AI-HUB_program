@@ -1,0 +1,31 @@
+# Когда вы публикуете Release на GitHub, эта сборка сама собирает программу
+# и прикладывает к релизу файл AI-Hub.exe. AI Hub находит его и обновляется сам.
+name: Сборка AI-Hub.exe
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.release.tag_name }}
+
+      - name: Сборка
+        run: cargo build --release
+
+      - name: Подготовка файла
+        shell: pwsh
+        run: Copy-Item target/release/ai-hub.exe AI-Hub.exe
+
+      - name: Приложить к релизу
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ github.event.release.tag_name }}" AI-Hub.exe --clobber

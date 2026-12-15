@@ -17,6 +17,7 @@ mod fav;
 mod pages;
 mod sched;
 mod stats;
+mod translate;
 mod update;
 
 use std::cell::Cell;
@@ -51,7 +52,7 @@ use sched::{Answer, Due, Task};
 use stats::{Stats, StatusLog};
 
 pub const APP_NAME: &str = "AI Hub";
-pub const APP_VERSION: &str = "0.12.2";
+pub const APP_VERSION: &str = "0.12.3";
 pub const CUSTOM_GROUP: &str = "Мои сайты";
 pub const SETTINGS: &str = "settings";
 pub const STATS: &str = "stats";
@@ -195,11 +196,16 @@ pub struct Settings {
     pub design: String,  // "graphite" — вкладки сверху и своя рамка, "classic" — панель слева
     pub repo: String,     // репозиторий на GitHub «владелец/название» для проверки обновлений
     pub upd_told: String, // версия, о которой уже сообщили окном
+    pub autoupd: bool,    // скачивать обновления сами
+    pub autotr: bool,     // переводить описания в каталоге сами
     // Ниже — временное (в файл не сохраняется), нужно только для отрисовки страниц.
     pub upd_dot: bool,
     pub upd_status: String,
     pub upd_ver: String,
     pub upd_url: String,
+    pub upd_asset: String, // ссылка на exe из релиза (если приложен)
+    pub upd_ready: bool,   // обновление скачано и ждёт установки
+    pub upd_dl: bool,      // сейчас скачивается
 }
 
 impl Default for Settings {
@@ -223,6 +229,11 @@ impl Default for Settings {
             upd_status: String::new(),
             upd_ver: String::new(),
             upd_url: String::new(),
+            upd_asset: String::new(),
+            upd_ready: false,
+            upd_dl: false,
+            autoupd: true,
+            autotr: true,
         }
     }
 }
@@ -242,7 +253,7 @@ impl Settings {
 
     fn save(&self) {
         let text = format!(
-            "theme={}\naccent={}\nlabels={}\nzoom={}\ntranslator={}\nhidden={}\nlast={}\nautosend={}\ntray={}\ntray_told={}\nans_seen={}\ndesign={}\nrepo={}\nupd_told={}\n",
+            "theme={}\naccent={}\nlabels={}\nzoom={}\ntranslator={}\nhidden={}\nlast={}\nautosend={}\ntray={}\ntray_told={}\nans_seen={}\ndesign={}\nrepo={}\nupd_told={}\nautoupd={}\nautotr={}\n",
             self.theme,
             self.accent,
             self.labels as u8,
@@ -257,6 +268,8 @@ impl Settings {
             self.design,
             self.repo,
             self.upd_told,
+            self.autoupd as u8,
+            self.autotr as u8,
         );
         let _ = std::fs::write(data_dir().join("settings.txt"), text);
     }
@@ -286,6 +299,8 @@ impl Settings {
             }
             "last" => self.last = val.into(),
             "repo" if val.is_empty() || update::repo_ok(val) => self.repo = val.into(),
+            "autoupd" => self.autoupd = val == "1",
+            "autotr" => self.autotr = val == "1",
             "upd_told" => self.upd_told = val.chars().take(40).collect(),
             _ => return false,
         }
@@ -453,6 +468,11 @@ struct App {
     upd_busy: bool,
     upd_since: Option<Instant>,
     next_upd: Instant,
+    upd_install_after: bool,
+    exit_now: bool,
+    tr_cache: Vec<translate::Tr>,
+    tr_busy: bool,
+    tr_pending: Vec<(String, String)>,
     favs: Vec<fav::Fav>,
     tasks: Vec<Task>,
     answers: Vec<Answer>,
@@ -585,6 +605,19 @@ fn main() {
     }
     let start_hidden = std::env::args().any(|a| a == "--tray");
 
+    // Скачанное обновление ставим сразу при запуске: подменяем программу и запускаем новую.
+    if let Ok(exe) = std::env::current_exe() {
+        let _ = std::fs::remove_file(exe.with_extension("old"));
+        if update::staged_version(&data_dir(), APP_VERSION).is_some()
+            && update::swap(&exe, &update::staged_exe(&data_dir())).is_ok()
+        {
+            let _ = std::fs::remove_file(update::staged_note(&data_dir()));
+            let _ = std::fs::remove_file(update::staged_exe(&data_dir()));
+            relaunch(&exe, start_hidden);
+            return;
+        }
+    }
+
     let dir = data_dir();
     let _ = std::fs::create_dir_all(&dir);
     // Если программу перенесли в другую папку, автозапуск должен смотреть на новое место.
@@ -715,6 +748,11 @@ fn main() {
         upd_busy: false,
         upd_since: None,
         next_upd: Instant::now() + Duration::from_secs(120),
+        upd_install_after: false,
+        exit_now: false,
+        tr_cache: translate::load(&dir.join("catalog_tr.txt")),
+        tr_busy: false,
+        tr_pending: Vec::new(),
         favs: fav::load(&data_dir().join("favorites.txt")),
         tasks: sched::load_tasks(&dir.join("schedule.txt")),
         answers: sched::load_answers(&dir.join("answers.txt")),
@@ -778,6 +816,10 @@ fn main() {
             }
             _ => {}
         }
+        if app.exit_now {
+            app.quit();
+            *control_flow = ControlFlow::Exit;
+        }
         // Просыпаемся раз в полминуты, чтобы проверить таймеры лимитов.
         if !matches!(*control_flow, ControlFlow::Exit) {
             let mut wake = app.next_tick;
@@ -799,11 +841,18 @@ impl App {
             return;
         }
         if let Some(rest) = msg.strip_prefix("upd:") {
-            if rest == "check" {
-                self.upd_check(true);
-            } else {
-                self.upd_result(rest);
+            match rest {
+                "check" => self.upd_check(true),
+                "dl:ok" => self.upd_downloaded(true),
+                "dl:fail" => self.upd_downloaded(false),
+                "install" => self.install_update(),
+                "getnow" => self.upd_download(true),
+                _ => self.upd_result(rest),
             }
+            return;
+        }
+        if let Some(rest) = msg.strip_prefix("tr:done\n") {
+            self.tr_done(rest);
             return;
         }
         if let Some(rest) = msg.strip_prefix("catalog:ok:") {
@@ -843,6 +892,8 @@ impl App {
             self.show(LIBRARY);
         } else if msg == "catalog" {
             self.show(CATALOG);
+        } else if let Some(rest) = msg.strip_prefix("tr:req\n") {
+            self.tr_request(rest);
         } else if msg == "github" {
             self.github_button();
         } else if msg == "catalog:refresh" {
@@ -2412,44 +2463,65 @@ impl App {
         }
     }
 
-    /// Ответ рабочей страницы: "none", "err:текст" или "ok:тег\nссылка".
+    /// Ответ рабочей страницы: "none", "err:текст" или "ok:тег\nссылка на релиз\nссылка на exe".
     fn upd_result(&mut self, rest: &str) {
         self.upd_busy = false;
         let repo = self.cfg.repo.clone();
+        let mut start_dl = false;
         let mut announce: Option<String> = None;
         if rest == "none" {
             self.cfg.upd_status = "На GitHub у этого репозитория пока нет опубликованных релизов (или он закрытый).".into();
             self.cfg.upd_dot = false;
+            self.cfg.upd_ready = false;
             self.cfg.upd_url.clear();
             self.cfg.upd_ver.clear();
+            self.cfg.upd_asset.clear();
         } else if let Some(e) = rest.strip_prefix("err:") {
             let e: String = e.chars().take(120).collect();
             self.cfg.upd_status = format!("Не удалось проверить ({e}). Проверьте интернет.");
         } else if let Some(ok) = rest.strip_prefix("ok:") {
-            let (tag, url) = ok.split_once('\n').unwrap_or((ok, ""));
-            let tag = tag.trim();
+            let mut it = ok.splitn(3, '\n');
+            let tag = it.next().unwrap_or("").trim();
+            let url = it.next().unwrap_or("").trim();
+            let asset = it.next().unwrap_or("").trim();
             if update::newer(tag, APP_VERSION) {
                 let ver = tag.trim_start_matches(['v', 'V']).to_string();
-                let url = url.trim();
                 let good = catalog::ext_ok(url) && url.starts_with(&format!("https://github.com/{repo}/"));
                 self.cfg.upd_url = if good { url.to_string() } else { format!("{}/releases", update::repo_url(&repo)) };
-                self.cfg.upd_status = format!("Доступна новая версия {ver} (у вас {APP_VERSION}).");
+                self.cfg.upd_asset = if update::asset_ok(&repo, asset) { asset.to_string() } else { String::new() };
                 self.cfg.upd_dot = true;
-                if self.cfg.upd_told != ver && !self.hidden && !self.locked {
-                    announce = Some(ver.clone());
+                self.cfg.upd_ver = ver.clone();
+                self.cfg.upd_ready = update::staged_version(&data_dir(), APP_VERSION).as_deref() == Some(ver.as_str());
+                if self.cfg.upd_ready {
+                    self.cfg.upd_status = format!("Версия {ver} уже скачана и ждёт установки.");
+                } else if !self.cfg.upd_asset.is_empty() {
+                    self.cfg.upd_status = format!("Доступна новая версия {ver} (у вас {APP_VERSION}).");
+                    start_dl = self.cfg.autoupd && !self.cfg.upd_dl;
+                } else {
+                    self.cfg.upd_status = format!(
+                        "Доступна новая версия {ver} (у вас {APP_VERSION}). К релизу пока не приложен файл .exe, поэтому автоустановка недоступна: откройте страницу релиза."
+                    );
+                    self.next_upd = Instant::now() + Duration::from_secs(1800);
+                    if self.cfg.upd_told != ver && !self.hidden && !self.locked {
+                        announce = Some(ver);
+                    }
                 }
-                self.cfg.upd_ver = ver;
             } else {
                 self.cfg.upd_status = format!("У вас последняя версия ({APP_VERSION}). Последний релиз на GitHub: {}.", if tag.is_empty() { "—" } else { tag });
                 self.cfg.upd_dot = false;
+                self.cfg.upd_ready = false;
                 self.cfg.upd_url.clear();
                 self.cfg.upd_ver.clear();
+                self.cfg.upd_asset.clear();
             }
         } else {
             return;
         }
         self.refresh_sidebar();
         self.upd_refresh_pages();
+        if start_dl {
+            self.upd_download(false);
+        }
         if let Some(ver) = announce {
             self.cfg.upd_told = ver.clone();
             self.cfg.save();
@@ -2458,6 +2530,95 @@ impl App {
             )) {
                 let url = self.cfg.upd_url.clone();
                 open_ext(&url);
+            }
+        }
+    }
+
+    /// Скачивает exe из релиза в фоне (PowerShell). install_after — поставить сразу, как скачается.
+    fn upd_download(&mut self, install_after: bool) {
+        if self.cfg.upd_ready && install_after {
+            self.install_update();
+            return;
+        }
+        if self.cfg.upd_dl || self.cfg.upd_asset.is_empty() {
+            return;
+        }
+        let repo = self.cfg.repo.clone();
+        let url = self.cfg.upd_asset.clone();
+        if !update::asset_ok(&repo, &url) {
+            return;
+        }
+        self.cfg.upd_dl = true;
+        self.upd_install_after = install_after;
+        self.cfg.upd_status = format!("Скачиваю версию {}…", self.cfg.upd_ver);
+        self.upd_refresh_pages();
+        let out = update::staged_exe(&data_dir());
+        let note = update::staged_note(&data_dir());
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            if let Some(dir) = out.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            let _ = std::fs::remove_file(&note);
+            let _ = std::fs::remove_file(&out);
+            let ok = ps_run("download.ps1", DOWNLOAD_PS, &["-Url", &url, "-Out", &out.to_string_lossy()]);
+            let _ = proxy.send_event(UserEvent::Msg(if ok { "upd:dl:ok" } else { "upd:dl:fail" }.into()));
+        });
+    }
+
+    fn upd_downloaded(&mut self, ok: bool) {
+        self.cfg.upd_dl = false;
+        let ver = self.cfg.upd_ver.clone();
+        let exe = update::staged_exe(&data_dir());
+        if !(ok && !ver.is_empty() && update::looks_like_exe(&exe)) {
+            let _ = std::fs::remove_file(&exe);
+            self.cfg.upd_status = "Не удалось скачать обновление. Проверьте интернет; повторите кнопкой «Проверить».".into();
+            self.upd_install_after = false;
+            self.upd_refresh_pages();
+            return;
+        }
+        let _ = std::fs::write(update::staged_note(&data_dir()), &ver);
+        self.cfg.upd_ready = true;
+        self.cfg.upd_status = format!("Версия {ver} скачана и готова к установке.");
+        self.refresh_sidebar();
+        self.upd_refresh_pages();
+        if std::mem::take(&mut self.upd_install_after) {
+            self.install_update();
+            return;
+        }
+        if self.cfg.upd_told != ver && !self.hidden && !self.locked {
+            self.cfg.upd_told = ver.clone();
+            self.cfg.save();
+            if self.confirm(&format!(
+                "Версия AI Hub {ver} скачана (у вас {APP_VERSION}).\n\nУстановить сейчас? Программа перезапустится.\nЕсли нажмёте «Нет», обновление поставится само при следующем запуске."
+            )) {
+                self.install_update();
+            }
+        }
+    }
+
+    /// Подменяет программу скачанной версией, запускает её и закрывает эту.
+    fn install_update(&mut self) {
+        let data = data_dir();
+        if update::staged_version(&data, APP_VERSION).is_none() {
+            self.cfg.upd_ready = false;
+            self.cfg.upd_status = "Скачанного обновления нет. Нажмите «Проверить».".into();
+            self.upd_refresh_pages();
+            return;
+        }
+        let Ok(exe) = std::env::current_exe() else {
+            self.info("Не удалось узнать, где лежит программа.");
+            return;
+        };
+        match update::swap(&exe, &update::staged_exe(&data)) {
+            Ok(()) => {
+                let _ = std::fs::remove_file(update::staged_note(&data));
+                let _ = std::fs::remove_file(update::staged_exe(&data));
+                relaunch(&exe, self.hidden);
+                self.exit_now = true;
+            }
+            Err(e) => {
+                self.info(&format!("Не получилось установить обновление: {e}.\n\nСкачайте новую версию со страницы релиза вручную."));
             }
         }
     }
@@ -2478,26 +2639,101 @@ impl App {
             self.show(SETTINGS);
             return;
         }
+        if self.cfg.upd_ready {
+            let ver = self.cfg.upd_ver.clone();
+            if self.confirm(&format!("Установить версию {ver}? Программа перезапустится.")) {
+                self.install_update();
+            }
+            return;
+        }
         let url = if self.cfg.upd_dot && !self.cfg.upd_url.is_empty() {
             self.cfg.upd_url.clone()
         } else {
             update::repo_url(&repo)
         };
         open_ext(&url);
-        if self.cfg.upd_dot {
+        if !self.cfg.upd_dot {
+            self.upd_check(false);
+        }
+    }
+
+    // ---------- Перевод описаний в каталоге ----------
+
+    fn tr_request(&mut self, body: &str) {
+        if self.tr_busy {
+            return; // страница спросит ещё раз после ответа
+        }
+        let items = translate::parse_request(body);
+        if items.is_empty() {
             return;
         }
-        self.upd_check(false);
+        self.tr_busy = true;
+        self.tr_pending = items.clone();
+        let proxy = self.proxy.clone();
+        let dir = data_dir().join("tools");
+        std::thread::spawn(move || {
+            let _ = std::fs::create_dir_all(&dir);
+            let inp = dir.join("tr_in.tsv");
+            let out = dir.join("tr_out.tsv");
+            let _ = std::fs::remove_file(&out);
+            let ids: Vec<String> = items.iter().map(|x| x.0.clone()).collect();
+            let tsv: String = items.iter().map(|(i, t)| format!("{i}\t{t}\n")).collect();
+            let mut msg = format!("tr:done\n{}\n", ids.join(" "));
+            if std::fs::write(&inp, tsv).is_ok()
+                && ps_run("translate.ps1", TRANSLATE_PS, &["-In", &inp.to_string_lossy(), "-Out", &out.to_string_lossy()])
+            {
+                let text = std::fs::read_to_string(&out).unwrap_or_default();
+                for (id, ru) in translate::parse_out(&text) {
+                    msg.push_str(&format!("{id}\t{ru}\n"));
+                }
+            }
+            let _ = proxy.send_event(UserEvent::Msg(msg));
+        });
+    }
+
+    fn tr_done(&mut self, rest: &str) {
+        self.tr_busy = false;
+        let mut lines = rest.lines();
+        let asked: Vec<&str> = lines.next().unwrap_or("").split(' ').filter(|x| !x.is_empty()).collect();
+        let mut got = String::new();
+        for l in lines {
+            let Some((id, ru)) = l.split_once('\t') else { continue };
+            let Some((_, orig)) = self.tr_pending.iter().find(|x| x.0 == id) else { continue };
+            if ru.is_empty() {
+                continue;
+            }
+            translate::put(&mut self.tr_cache, translate::Tr { id: id.into(), orig: orig.clone(), ru: ru.into() });
+            if !got.is_empty() {
+                got.push(',');
+            }
+            got.push_str(&format!("{}:{{o:{},t:{}}}", js_str(id), js_str(orig), js_str(ru)));
+        }
+        if !got.is_empty() {
+            translate::save(&data_dir().join("catalog_tr.txt"), &self.tr_cache);
+        }
+        self.tr_pending.clear();
+        if let Some(v) = &self.catalog_view {
+            let ids: Vec<String> = asked.iter().map(|x| js_str(x)).collect();
+            let _ = v.evaluate_script(&format!("trResult([{}],{{{}}})", ids.join(","), got));
+        }
     }
 
     // ---------- Каталог плагинов и скиллов ----------
 
     fn catalog_json(&self) -> String {
+        let tr: Vec<String> = self
+            .tr_cache
+            .iter()
+            .map(|t| format!("{}:{{o:{},t:{}}}", js_str(&t.id), js_str(&t.orig), js_str(&t.ru)))
+            .collect();
         format!(
-            "{{\"cache\":{},\"busy\":{},\"err\":{}}}",
+            "{{\"cache\":{},\"busy\":{},\"err\":{},\"tr\":{{{}}},\"autotr\":{},\"trbusy\":{}}}",
             js_str(self.catalog.as_deref().unwrap_or("")),
             self.catalog_busy,
-            js_str(&self.catalog_err)
+            js_str(&self.catalog_err),
+            tr.join(","),
+            self.cfg.autotr,
+            self.tr_busy
         )
     }
 
@@ -3376,6 +3612,84 @@ fn custom_site(n: usize, name: String, url: String) -> Site {
         base: String::new(),
         profile: String::new(),
         badge: String::new(),
+    }
+}
+
+const DOWNLOAD_PS: &str = r#"param([string]$Url,[string]$Out)
+$ErrorActionPreference = 'Stop'
+try {
+  [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+  $ProgressPreference = 'SilentlyContinue'
+  Invoke-WebRequest -UseBasicParsing -Uri $Url -OutFile $Out
+  exit 0
+} catch { exit 1 }
+"#;
+
+const TRANSLATE_PS: &str = r#"param([string]$In,[string]$Out)
+$ErrorActionPreference = 'Stop'
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+$ProgressPreference = 'SilentlyContinue'
+$enc = New-Object System.Text.UTF8Encoding($false)
+$lines = [IO.File]::ReadAllLines($In, $enc)
+$res = New-Object System.Collections.Generic.List[string]
+foreach ($l in $lines) {
+  $p = $l.Split("`t", 2)
+  if ($p.Count -lt 2) { continue }
+  try {
+    $u = 'https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=ru&dt=t&q=' + [Uri]::EscapeDataString($p[1])
+    $r = Invoke-WebRequest -UseBasicParsing -Uri $u -TimeoutSec 20
+    $txt = [Text.Encoding]::UTF8.GetString($r.RawContentStream.ToArray())
+    $res.Add($p[0] + "`t" + ($txt -replace "[\r\n]+", ' '))
+  } catch { }
+}
+[IO.File]::WriteAllLines($Out, $res, $enc)
+"#;
+
+/// Запускает PowerShell-скрипт (он сохраняется в папку tools) и ждёт. true — если завершился без ошибки.
+fn ps_run(name: &str, script: &str, args: &[&str]) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let dir = data_dir().join("tools");
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join(name);
+        if std::fs::write(&path, script).is_err() {
+            return false;
+        }
+        std::process::Command::new("powershell")
+            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+            .arg(&path)
+            .args(args)
+            .creation_flags(0x0800_0000)
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (name, script, args);
+        false
+    }
+}
+
+/// Через пару секунд (когда эта копия закроется) запускает программу заново.
+fn relaunch(exe: &std::path::Path, tray: bool) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let script = "Start-Sleep -Seconds 3; $d = Split-Path $env:AIHUB_EXE; \
+            if ($env:AIHUB_TRAY -eq '1') { Start-Process -FilePath $env:AIHUB_EXE -WorkingDirectory $d -ArgumentList '--tray' } \
+            else { Start-Process -FilePath $env:AIHUB_EXE -WorkingDirectory $d }";
+        let _ = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", script])
+            .env("AIHUB_EXE", exe)
+            .env("AIHUB_TRAY", if tray { "1" } else { "0" })
+            .creation_flags(0x0800_0200)
+            .spawn();
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (exe, tray);
     }
 }
 
