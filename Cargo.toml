@@ -1,0 +1,20 @@
+[package]
+name = "ai-hub"
+version = "0.12.1"
+edition = "2021"
+
+[dependencies]
+wry = "0.53"
+tao = "0.34"
+sha2 = "0.10"
+rfd = "0.15"
+tray-icon = "0.21"
+winreg = "0.55"
+chrono = "0.4"
+
+[build-dependencies]
+winresource = "0.1"
+
+[profile.release]
+lto = true
+strip = true
