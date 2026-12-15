@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use crate::{
     Kind, Panel, Prompt, Settings, Site, ACCENTS, APP_VERSION, BUILTIN, CUSTOM_GROUP, GROUPS,
-    CATALOG, LIBRARY, SCHEDULE, SETTINGS, STATS, THEMES, TRANSLATORS,
+    CATALOG, GITHUB, LIBRARY, SCHEDULE, SETTINGS, STATS, THEMES, TRANSLATORS,
 };
 
 const ICON_SVG: &str = include_str!("../assets/icon.svg");
@@ -132,7 +132,7 @@ pub fn sidebar_html(
         .replace("__SC__", if active == SCHEDULE { " active" } else { "" })
         .replace("__LB__", if active == LIBRARY { " active" } else { "" })
         .replace("__CT__", if active == CATALOG { " active" } else { "" })
-        .replace("__GH__", if cfg.upd_dot { " upd" } else { "" })
+        .replace("__GH__", &format!("{}{}", if active == GITHUB { " active" } else { "" }, if cfg.upd_dot { " upd" } else { "" }))
         .replace("__BRIDGE__", bridge)
         .replace("__LOCK__", lock)
         .replace("__ITEMS__", &items)
@@ -188,7 +188,7 @@ body.nolabels .pickhint{font-size:9px;padding:4px 2px}
   <button class="tool" title="Обновить сайт" onclick="send('reload')">&#x27F3;</button>
   <button class="tool" id="favadd" title="В избранное: сохранить выделенный текст (если ничего не выделено, то последний ответ)" onclick="send('favadd')">&#x2605;&#xFE0E;</button>
   <button class="tool__LB__" id="library" title="Избранное: сохранённые ответы" onclick="setActive('library');send('library')"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 2h9v12L8 11l-4.5 3z"/></svg></button>
-  <button class="tool__GH__" id="github" title="GitHub: страница программы и обновления" onclick="send('github')"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="4.5" cy="3.5" r="1.6"/><circle cx="4.5" cy="12.5" r="1.6"/><circle cx="11.5" cy="6" r="1.6"/><path d="M4.5 5.1v5.8M11.5 7.6c0 2.4-2.4 2.4-5.4 3.3"/></svg></button>
+  <button class="tool__GH__" id="github" title="GitHub: сайт GitHub прямо в программе, обновления" onclick="setActive('github');send('github')"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="4.5" cy="3.5" r="1.6"/><circle cx="4.5" cy="12.5" r="1.6"/><circle cx="11.5" cy="6" r="1.6"/><path d="M4.5 5.1v5.8M11.5 7.6c0 2.4-2.4 2.4-5.4 3.3"/></svg></button>
   <button class="tool__CT__" id="catalog" title="Каталог: плагины и скиллы для Claude и ChatGPT" onclick="setActive('catalog');send('catalog')"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2" width="5" height="5" rx="1.2"/><rect x="9" y="2" width="5" height="5" rx="1.2"/><rect x="2" y="9" width="5" height="5" rx="1.2"/><rect x="9" y="9" width="5" height="5" rx="1.2"/></svg></button>
   <button class="tool__SC__" id="schedule" title="Расписание: отправлять ИИ сообщения по времени" onclick="setActive('schedule');send('schedule')"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6"/><path d="M8 4.5V8l2.5 1.5"/></svg></button>
   <button class="tool__ST__" id="stats" title="Статистика" onclick="setActive('stats');send('stats')"><svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><rect x="1.5" y="8" width="3.2" height="6.5" rx="1"/><rect x="6.4" y="4" width="3.2" height="10.5" rx="1"/><rect x="11.3" y="1.5" width="3.2" height="13" rx="1"/></svg></button>
@@ -374,7 +374,7 @@ pub fn topbar_html(
         .replace("__SC__", if active == SCHEDULE { " active" } else { "" })
         .replace("__LB__", if active == LIBRARY { " active" } else { "" })
         .replace("__CT__", if active == CATALOG { " active" } else { "" })
-        .replace("__GH__", if cfg.upd_dot { " upd" } else { "" })
+        .replace("__GH__", &format!("{}{}", if active == GITHUB { " active" } else { "" }, if cfg.upd_dot { " upd" } else { "" }))
         .replace("__BRIDGE__", bridge)
         .replace("__LOCK__", lock)
         .replace("__TABS__", &tabs)
@@ -431,7 +431,7 @@ __WC_CSS__
   <button class="tool" title="Обновить сайт" onclick="send('reload')">&#x27F3;</button>
   <button class="tool" id="favadd" title="В избранное: сохранить выделенный текст (если ничего не выделено, то последний ответ)" onclick="send('favadd')">&#x2605;&#xFE0E;</button>
   <button class="tool__LB__" id="library" title="Избранное: сохранённые ответы" onclick="setActive('library');send('library')"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 2h9v12L8 11l-4.5 3z"/></svg></button>
-  <button class="tool__GH__" id="github" title="GitHub: страница программы и обновления" onclick="send('github')"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="4.5" cy="3.5" r="1.6"/><circle cx="4.5" cy="12.5" r="1.6"/><circle cx="11.5" cy="6" r="1.6"/><path d="M4.5 5.1v5.8M11.5 7.6c0 2.4-2.4 2.4-5.4 3.3"/></svg></button>
+  <button class="tool__GH__" id="github" title="GitHub: сайт GitHub прямо в программе, обновления" onclick="setActive('github');send('github')"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="4.5" cy="3.5" r="1.6"/><circle cx="4.5" cy="12.5" r="1.6"/><circle cx="11.5" cy="6" r="1.6"/><path d="M4.5 5.1v5.8M11.5 7.6c0 2.4-2.4 2.4-5.4 3.3"/></svg></button>
   <button class="tool__CT__" id="catalog" title="Каталог: плагины и скиллы для Claude и ChatGPT" onclick="setActive('catalog');send('catalog')"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2" width="5" height="5" rx="1.2"/><rect x="9" y="2" width="5" height="5" rx="1.2"/><rect x="2" y="9" width="5" height="5" rx="1.2"/><rect x="9" y="9" width="5" height="5" rx="1.2"/></svg></button>
   <button class="tool__SC__" id="schedule" title="Расписание: отправлять ИИ сообщения по времени" onclick="setActive('schedule');send('schedule')"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6"/><path d="M8 4.5V8l2.5 1.5"/></svg></button>
   <button class="tool__ST__" id="stats" title="Статистика" onclick="setActive('stats');send('stats')"><svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><rect x="1.5" y="8" width="3.2" height="6.5" rx="1"/><rect x="6.4" y="4" width="3.2" height="10.5" rx="1"/><rect x="11.3" y="1.5" width="3.2" height="13" rx="1"/></svg></button>
@@ -882,7 +882,7 @@ pub fn settings_html(
 
     let page_btn = if cfg.upd_dot && !cfg.upd_url.is_empty() {
         format!(
-            "<button class=\"btn ghost\" data-u=\"{}\" onclick=\"send('ext:'+this.dataset.u)\">Страница релиза</button>",
+            "<button class=\"btn ghost\" data-u=\"{}\" onclick=\"send('gh:'+this.dataset.u)\">Страница релиза</button>",
             esc(&cfg.upd_url)
         )
     } else {
@@ -1024,11 +1024,11 @@ ul{margin:0;padding-left:18px;line-height:1.6}
 
 <section id="updates">
   <h2>Обновления через GitHub</h2>
-  <p class="hint">Программа раз в 12 часов смотрит последний релиз в вашем репозитории на GitHub. Если там версия новее, на кнопке GitHub (на верхней полосе) загорится жёлтая точка, а обновление скачается само.</p>
+  <p class="hint">Адрес программы на GitHub уже вписан, настраивать ничего не нужно. Раз в 12 часов программа смотрит последний релиз; если там версия новее, на кнопке GitHub (на верхней полосе) загорится жёлтая точка, а обновление скачается само.</p>
   <div class="row first"><div>Версия программы</div><div>__VERSION__</div></div>
   <div class="add">
-    <input id="repo" value="__REPO__" placeholder="Репозиторий: владелец/название, например ivan/ai-hub" maxlength="120">
-    <button class="btn" onclick="saveRepo()">Сохранить и проверить</button>
+    <input id="repo" value="__REPO__" placeholder="Репозиторий программы: владелец/название" maxlength="120">
+    <button class="btn" onclick="saveRepo()">Проверить сейчас</button>
   </div>
   <div class="row"><div>Скачивать обновления автоматически<div class="hint" style="margin:2px 0 0">Новая версия скачается сама. Установится после вашего согласия или при следующем запуске программы. Нужно, чтобы к релизу на GitHub был приложен файл .exe (его собирает GitHub сам).</div></div>
     <label class="switch"><input type="checkbox"__AUTOUPD__ onchange="send('set:autoupd='+(this.checked?1:0))"><span></span></label></div>
@@ -2236,7 +2236,7 @@ function cpy(b){
   if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(t).then(ok,fb)}else fb();
 }
 function tgl(i){document.getElementById('c'+i).classList.toggle('ins')}
-function ext(i){send('ext:'+C.items[i].u)}
+function ext(i){var u=C.items[i].u;send((/^https:\/\/github\.com\//.test(u)?'gh:':'ext:')+u)}
 function askTr(list){
   waiting=true;
   list.forEach(function(x){tried[x.id]=1;inflight[x.id]=1});

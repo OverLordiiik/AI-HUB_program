@@ -52,17 +52,20 @@ use sched::{Answer, Due, Task};
 use stats::{Stats, StatusLog};
 
 pub const APP_NAME: &str = "AI Hub";
-pub const APP_VERSION: &str = "0.12.3";
+pub const APP_VERSION: &str = "0.12.4";
 pub const CUSTOM_GROUP: &str = "Мои сайты";
 pub const SETTINGS: &str = "settings";
 pub const STATS: &str = "stats";
 pub const SCHEDULE: &str = "schedule";
 pub const LIBRARY: &str = "library";
 pub const CATALOG: &str = "catalog";
+pub const GITHUB: &str = "github";
+/// Репозиторий программы по умолчанию: через него идёт автообновление.
+pub const DEFAULT_REPO: &str = "OverLordiiik/AI-HUB_program";
 
 /// Свои страницы, которые открываются вместо сайта.
 fn is_page(id: &str) -> bool {
-    id == SETTINGS || id == STATS || id == SCHEDULE || id == LIBRARY || id == CATALOG
+    id == SETTINGS || id == STATS || id == SCHEDULE || id == LIBRARY || id == CATALOG || id == GITHUB
 }
 
 /// Порт, по которому вторая копия программы находит первую (только внутри компьютера).
@@ -223,7 +226,7 @@ impl Default for Settings {
             tray_told: false,
             ans_seen: 0,
             design: "graphite".into(),
-            repo: String::new(),
+            repo: DEFAULT_REPO.into(),
             upd_told: String::new(),
             upd_dot: false,
             upd_status: String::new(),
@@ -460,6 +463,7 @@ struct App {
     schedule_view: Option<WebView>,
     library_view: Option<WebView>,
     catalog_view: Option<WebView>,
+    github_view: Option<WebView>,
     catalog: Option<String>,   // сохранённый каталог (JSON-текст)
     catalog_busy: bool,
     catalog_err: String,
@@ -740,6 +744,7 @@ fn main() {
         schedule_view: None,
         library_view: None,
         catalog_view: None,
+        github_view: None,
         catalog: catalog::load(&dir.join("catalog.json")),
         catalog_busy: false,
         catalog_err: String::new(),
@@ -898,6 +903,8 @@ impl App {
             self.github_button();
         } else if msg == "catalog:refresh" {
             self.catalog_refresh();
+        } else if let Some(url) = msg.strip_prefix("gh:") {
+            self.github_open(url);
         } else if let Some(url) = msg.strip_prefix("ext:") {
             open_ext(url);
         } else if msg == "favadd" {
@@ -1083,6 +1090,25 @@ impl App {
             self.update_title();
             return;
         }
+        if id == GITHUB {
+            if self.github_view.is_none() {
+                let url = if update::repo_ok(&self.cfg.repo) {
+                    update::repo_url(&self.cfg.repo)
+                } else {
+                    "https://github.com".to_string()
+                };
+                let r = self.main_rect();
+                self.github_view = self.view("github", Content::Url(&url), r, Ipc::No, false);
+                if let Some(v) = &self.github_view {
+                    let _ = v.zoom(self.cfg.zoom as f64 / 100.0);
+                }
+            }
+            self.current = GITHUB.into();
+            self.update_views();
+            self.update_title();
+            self.refresh_sidebar();
+            return;
+        }
         if id == CATALOG {
             if let Some(v) = &self.catalog_view {
                 let _ = v.evaluate_script(&format!("update({})", self.catalog_json()));
@@ -1190,6 +1216,8 @@ impl App {
             format!("{APP_NAME} — Избранное")
         } else if self.current == CATALOG {
             format!("{APP_NAME} — Каталог")
+        } else if self.current == GITHUB {
+            format!("{APP_NAME} — GitHub")
         } else if let Some(r) = &self.split {
             format!("{APP_NAME} — {} | {}", self.site_name(&self.current), self.site_name(r))
         } else {
@@ -1563,6 +1591,7 @@ impl App {
                 &self.schedule_view,
                 &self.library_view,
                 &self.catalog_view,
+                &self.github_view,
                 &self.translator,
                 &self.prompts_view,
                 &self.ask_view,
@@ -1615,6 +1644,9 @@ impl App {
         }
         if let Some(v) = &self.catalog_view {
             place(v, (self.current == CATALOG).then(|| self.main_rect()));
+        }
+        if let Some(v) = &self.github_view {
+            place(v, (self.current == GITHUB).then(|| self.main_rect()));
         }
         if let Some(v) = &self.ask_view {
             place(v, (self.split.is_some() && !in_page).then(|| self.ask_rect()));
@@ -1798,6 +1830,9 @@ impl App {
         }
         if let Some(t) = &self.translator {
             let _ = t.set_theme(self.cfg.web_theme());
+        }
+        if let Some(g) = &self.github_view {
+            let _ = g.set_theme(self.cfg.web_theme());
         }
         self.refresh_sidebar();
         let t = if is_dark(&self.cfg, &self.window) { "dark" } else { "light" };
@@ -2630,31 +2665,37 @@ impl App {
         }
     }
 
-    /// Кнопка GitHub: есть обновление — открыть его, иначе страницу репозитория;
-    /// репозиторий не указан — открыть настройки на разделе «Обновления».
+    /// Кнопка GitHub: открывает сайт GitHub прямо в программе (страница репозитория).
+    /// Если обновление уже скачано, сначала предлагает его установить.
     fn github_button(&mut self) {
-        let repo = self.cfg.repo.clone();
-        if repo.is_empty() || !update::repo_ok(&repo) {
-            self.settings_section = "updates".into();
-            self.show(SETTINGS);
-            return;
-        }
         if self.cfg.upd_ready {
             let ver = self.cfg.upd_ver.clone();
-            if self.confirm(&format!("Установить версию {ver}? Программа перезапустится.")) {
+            if self.confirm(&format!("Скачана новая версия {ver}. Установить сейчас? Программа перезапустится.")) {
                 self.install_update();
+                return;
             }
-            return;
         }
-        let url = if self.cfg.upd_dot && !self.cfg.upd_url.is_empty() {
-            self.cfg.upd_url.clone()
-        } else {
-            update::repo_url(&repo)
-        };
-        open_ext(&url);
+        self.show(GITHUB);
         if !self.cfg.upd_dot {
             self.upd_check(false);
         }
+    }
+
+    /// Открывает адрес GitHub внутри программы (только https://github.com/…).
+    fn github_open(&mut self, url: &str) {
+        if !catalog::ext_ok(url) || !url.starts_with("https://github.com/") {
+            return;
+        }
+        if let Some(v) = &self.github_view {
+            let _ = v.load_url(url);
+        } else {
+            let r = self.main_rect();
+            self.github_view = self.view("github", Content::Url(url), r, Ipc::No, false);
+            if let Some(v) = &self.github_view {
+                let _ = v.zoom(self.cfg.zoom as f64 / 100.0);
+            }
+        }
+        self.show(GITHUB);
     }
 
     // ---------- Перевод описаний в каталоге ----------
