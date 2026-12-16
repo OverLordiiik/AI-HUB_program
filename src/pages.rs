@@ -792,6 +792,11 @@ pub fn settings_html(
         .map(|(id, label)| pill(cfg.design == *id, format!("set:design={id}"), label))
         .collect();
 
+    let sleeps: String = [(0u32, "Выкл"), (30, "30 минут"), (60, "1 час"), (180, "3 часа")]
+        .iter()
+        .map(|(m, label)| pill(cfg.sleep_min == *m, format!("set:sleep={m}"), label))
+        .collect();
+
     let translators: String = TRANSLATORS
         .iter()
         .map(|(id, label, _)| pill(cfg.translator == *id, format!("set:translator={id}"), *label))
@@ -926,6 +931,7 @@ pub fn settings_html(
         .replace("__PINFLASH__", &esc(pin_flash))
         .replace("__AUTOSTART__", if autostart { " checked" } else { "" })
         .replace("__TRAY__", if cfg.tray { " checked" } else { "" })
+        .replace("__SLEEPS__", &sleeps)
         .replace("__AUTOUPD__", if cfg.autoupd { " checked" } else { "" })
         .replace("__UPDSTATUS__", &esc(&cfg.upd_status))
         .replace("__UPDLINK__", &upd_link)
@@ -1015,11 +1021,12 @@ ul{margin:0;padding-left:18px;line-height:1.6}
 </section>
 
 <section id="startup">
-  <h2>Запуск и трей</h2>
+  <h2>Запуск, трей и память</h2>
   <div class="row first"><div>Запускать вместе с Windows<div class="hint" style="margin:2px 0 0">Программа тихо запустится в трей (значок возле часов), и таймеры со статистикой будут работать сразу.</div></div>
     <label class="switch"><input type="checkbox"__AUTOSTART__ onchange="send('set:autostart='+(this.checked?1:0))"><span></span></label></div>
   <div class="row"><div>Крестик прячет программу в трей<div class="hint" style="margin:2px 0 0">Чаты остаются открытыми. Выйти совсем: правый клик по значку в трее → «Выход». Если стоит PIN-код, программа заблокируется.</div></div>
     <label class="switch"><input type="checkbox"__TRAY__ onchange="send('set:tray='+(this.checked?1:0))"><span></span></label></div>
+  <div class="row"><div>Освобождать память<div class="hint" style="margin:2px 0 0">Каждый открытый сайт занимает много памяти. Сайты, которые давно не были на экране, закроются; при следующем открытии загрузятся заново. Вход и история чатов сохраняются, но неотправленный текст пропадёт. Музыка и голос не закрываются.</div></div><div class="pills">__SLEEPS__</div></div>
 </section>
 
 <section id="updates">

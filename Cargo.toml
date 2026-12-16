@@ -1,6 +1,6 @@
 [package]
 name = "ai-hub"
-version = "0.12.4"
+version = "0.12.5"
 edition = "2021"
 
 [dependencies]
@@ -18,3 +18,5 @@ winresource = "0.1"
 [profile.release]
 lto = true
 strip = true
+opt-level = "s"
+codegen-units = 1

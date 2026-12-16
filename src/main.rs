@@ -20,7 +20,7 @@ mod stats;
 mod translate;
 mod update;
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -52,7 +52,7 @@ use sched::{Answer, Due, Task};
 use stats::{Stats, StatusLog};
 
 pub const APP_NAME: &str = "AI Hub";
-pub const APP_VERSION: &str = "0.12.4";
+pub const APP_VERSION: &str = "0.12.5";
 pub const CUSTOM_GROUP: &str = "Мои сайты";
 pub const SETTINGS: &str = "settings";
 pub const STATS: &str = "stats";
@@ -201,6 +201,7 @@ pub struct Settings {
     pub upd_told: String, // версия, о которой уже сообщили окном
     pub autoupd: bool,    // скачивать обновления сами
     pub autotr: bool,     // переводить описания в каталоге сами
+    pub sleep_min: u32,   // через сколько минут закрывать неоткрываемые сайты (0 — не закрывать)
     // Ниже — временное (в файл не сохраняется), нужно только для отрисовки страниц.
     pub upd_dot: bool,
     pub upd_status: String,
@@ -237,6 +238,7 @@ impl Default for Settings {
             upd_dl: false,
             autoupd: true,
             autotr: true,
+            sleep_min: 0,
         }
     }
 }
@@ -256,7 +258,7 @@ impl Settings {
 
     fn save(&self) {
         let text = format!(
-            "theme={}\naccent={}\nlabels={}\nzoom={}\ntranslator={}\nhidden={}\nlast={}\nautosend={}\ntray={}\ntray_told={}\nans_seen={}\ndesign={}\nrepo={}\nupd_told={}\nautoupd={}\nautotr={}\n",
+            "theme={}\naccent={}\nlabels={}\nzoom={}\ntranslator={}\nhidden={}\nlast={}\nautosend={}\ntray={}\ntray_told={}\nans_seen={}\ndesign={}\nrepo={}\nupd_told={}\nautoupd={}\nautotr={}\nsleep={}\n",
             self.theme,
             self.accent,
             self.labels as u8,
@@ -273,6 +275,7 @@ impl Settings {
             self.upd_told,
             self.autoupd as u8,
             self.autotr as u8,
+            self.sleep_min,
         );
         let _ = std::fs::write(data_dir().join("settings.txt"), text);
     }
@@ -304,6 +307,7 @@ impl Settings {
             "repo" if val.is_empty() || update::repo_ok(val) => self.repo = val.into(),
             "autoupd" => self.autoupd = val == "1",
             "autotr" => self.autotr = val == "1",
+            "sleep" if matches!(val, "0" | "30" | "60" | "180") => self.sleep_min = val.parse().unwrap_or(0),
             "upd_told" => self.upd_told = val.chars().take(40).collect(),
             _ => return false,
         }
@@ -477,6 +481,8 @@ struct App {
     tr_cache: Vec<translate::Tr>,
     tr_busy: bool,
     tr_pending: Vec<(String, String)>,
+    last_used: HashMap<String, Instant>, // когда сайт последний раз был на виду
+    tray_tip: RefCell<String>,
     favs: Vec<fav::Fav>,
     tasks: Vec<Task>,
     answers: Vec<Answer>,
@@ -758,6 +764,8 @@ fn main() {
         tr_cache: translate::load(&dir.join("catalog_tr.txt")),
         tr_busy: false,
         tr_pending: Vec::new(),
+        last_used: HashMap::new(),
+        tray_tip: RefCell::new(String::new()),
         favs: fav::load(&data_dir().join("favorites.txt")),
         tasks: sched::load_tasks(&dir.join("schedule.txt")),
         answers: sched::load_answers(&dir.join("answers.txt")),
@@ -1189,6 +1197,7 @@ impl App {
             Some(v) => {
                 let _ = v.zoom(self.cfg.zoom as f64 / 100.0);
                 self.views.insert(id.to_string(), v);
+                self.last_used.insert(id.to_string(), Instant::now());
                 true
             }
             None => false,
@@ -2039,6 +2048,7 @@ impl App {
             self.push_stats(false);
         }
         self.update_tray_tip();
+        self.sleep_sites();
         if self.locked {
             return;
         }
@@ -2439,6 +2449,39 @@ impl App {
     }
 
     /// Подсказка при наведении на значок в трее: сколько ждать лимитов.
+    /// Закрывает окна сайтов, которые давно не были на виду (экономит память: каждый
+    /// сайт — это отдельный браузерный процесс). При следующем открытии сайт загрузится заново.
+    fn sleep_sites(&mut self) {
+        let now = Instant::now();
+        for id in [Some(self.current.clone()), self.split.clone()].into_iter().flatten() {
+            if self.views.contains_key(&id) {
+                self.last_used.insert(id, now);
+            }
+        }
+        if self.cfg.sleep_min == 0 || self.dialog.is_some() {
+            return;
+        }
+        let limit = Duration::from_secs(self.cfg.sleep_min as u64 * 60);
+        let sleepy: Vec<String> = self
+            .views
+            .keys()
+            .filter(|id| **id != self.current && Some(*id) != self.split.as_ref())
+            .filter(|id| {
+                // музыку и голос не трогаем: там может играть звук
+                self.sites
+                    .iter()
+                    .find(|s| &s.id == *id)
+                    .map_or(false, |s| s.group != "Музыка" && s.group != "Голос")
+            })
+            .filter(|id| self.last_used.get(*id).map_or(true, |t| now.duration_since(*t) >= limit))
+            .cloned()
+            .collect();
+        for id in sleepy {
+            self.views.remove(&id);
+            self.last_used.remove(&id);
+        }
+    }
+
     fn update_tray_tip(&self) {
         let Some(tray) = &self.tray else { return };
         let now = now_ms();
@@ -2450,6 +2493,10 @@ impl App {
             lines.push(format!("{}: лимит ещё {} ч {:02} мин", self.site_name(id), m / 60, m % 60));
         }
         let tip: String = lines.join("\n").chars().take(120).collect();
+        if *self.tray_tip.borrow() == tip {
+            return; // ничего не изменилось
+        }
+        *self.tray_tip.borrow_mut() = tip.clone();
         let _ = tray.set_tooltip(Some(tip));
     }
 
@@ -2779,6 +2826,10 @@ impl App {
     }
 
     fn push_catalog(&self) {
+        // Скрытую страницу не трогаем: при открытии она получит свежие данные сама.
+        if self.current != CATALOG {
+            return;
+        }
         if let Some(v) = &self.catalog_view {
             let _ = v.evaluate_script(&format!("update({})", self.catalog_json()));
         }
